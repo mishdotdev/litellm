@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from litellm.llms.base_llm.decisions.transformation import usage_reported_cost
 from litellm.llms.openai.decisions.transformation import OpenAIDecisionsConfig
 from litellm.types.decisions import (
+    DecisionsDataPolicy,
     DecisionsIRRequest,
     DecisionsIRResponse,
     DecisionsIRUsage,
@@ -129,6 +130,15 @@ class VercelAIGatewayDecisionsConfig(OpenAIDecisionsConfig):
         self, api_key: str | None, api_base: str, litellm_params: Mapping[str, object]
     ) -> str | None:
         return api_key
+
+    def with_data_policy(self, body: Mapping[str, object], policy: DecisionsDataPolicy) -> Mapping[str, object]:
+        gateway: Final = {
+            **({"zeroDataRetention": True} if policy.zero_data_retention else {}),
+            **({"disallowPromptTraining": True} if policy.disallow_prompt_training else {}),
+        }
+        if not gateway:
+            return body
+        return {**body, "providerOptions": {"gateway": gateway}}
 
     def parse_response(self, payload: object, request: DecisionsIRRequest) -> DecisionsIRResponse:
         response: Final = super().parse_response(payload, request)

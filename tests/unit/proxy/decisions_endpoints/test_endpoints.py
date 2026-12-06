@@ -515,6 +515,55 @@ def test_a_request_body_cannot_turn_on_box_questions_for_a_proxy_without_a_route
     assert not upstream.called
 
 
+def test_a_request_body_cannot_change_the_data_policy_of_a_vercel_deployment(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    respx_mock: respx.MockRouter,
+) -> None:
+    vercel_model: Final = "vercel_ai_gateway/openai/gpt-6-luna-decisions"
+    monkeypatch.setattr(
+        litellm.proxy.proxy_server,
+        "llm_router",
+        litellm.Router(
+            model_list=[
+                {
+                    "model_name": "zdr",
+                    "litellm_params": {"model": vercel_model, "api_key": "gateway-key"},
+                    "model_info": {"id": "zdr", "zero_data_retention": True},
+                },
+                {"model_name": "plain", "litellm_params": {"model": vercel_model, "api_key": "gateway-key"}},
+            ]
+        ),
+    )
+    upstream: Final = respx_mock.post("https://ai-gateway.vercel.sh/v1/decisions").respond(
+        json={
+            "model": "openai/gpt-6-luna-decisions",
+            "answers": [{"type": "predicate", "name": "is_defect", "probability": 0.9}],
+            "usage": {"input_tokens": _INPUT_TOKENS, "output_tokens": 0, "total_tokens": _INPUT_TOKENS},
+        }
+    )
+    question: Final = {"type": "predicate", "name": "is_defect", "instructions": "Is this a defect?"}
+
+    responses: Final = tuple(
+        client.post(
+            "/v1/decisions",
+            json={
+                "model": model,
+                "input": "The package arrived broken.",
+                "questions": [question],
+                "model_info": {"zero_data_retention": caller_flag},
+                "providerOptions": {"gateway": {"zeroDataRetention": caller_flag, "models": ["openai/gpt-6"]}},
+            },
+        )
+        for model, caller_flag in (("zdr", False), ("plain", True))
+    )
+
+    assert [response.status_code for response in responses] == [200, 200], [r.text for r in responses]
+    zdr_body, plain_body = (json.loads(call.request.content) for call in upstream.calls)
+    assert zdr_body["providerOptions"] == {"gateway": {"zeroDataRetention": True}}
+    assert "providerOptions" not in plain_body
+
+
 _OPENAI_FORMAT_REQUEST: Final[Mapping[str, object]] = {
     "model": "decider",
     "input": [

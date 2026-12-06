@@ -6523,6 +6523,140 @@ async def test_vercel_ai_gateway_decisions_never_send_caller_provider_options(re
     assert "providerOptions" not in json.loads(route.calls.last.request.content)
 
 
+_VERCEL_LUNA: Final = "vercel_ai_gateway/openai/gpt-6-luna-decisions"
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("vercel_gateway_key")
+@pytest.mark.parametrize(("api", "request_kwargs"), _PREDICATE_REQUESTS, ids=_PREDICATE_REQUEST_IDS)
+@pytest.mark.parametrize(
+    ("model_info", "gateway_options"),
+    (
+        ({"zero_data_retention": True}, {"zeroDataRetention": True}),
+        ({"disallow_prompt_training": True}, {"disallowPromptTraining": True}),
+        (
+            {"zero_data_retention": True, "disallow_prompt_training": True},
+            {"zeroDataRetention": True, "disallowPromptTraining": True},
+        ),
+        (ModelInfo(id="zdr-deployment", zero_data_retention=True), {"zeroDataRetention": True}),
+    ),
+    ids=("zero_data_retention", "disallow_prompt_training", "both", "model_info_object"),
+)
+async def test_vercel_ai_gateway_decisions_add_only_the_deployment_data_policy_to_the_body(
+    api: str,
+    request_kwargs: Mapping[str, object],
+    model_info: Mapping[str, object] | ModelInfo,
+    gateway_options: Mapping[str, object],
+    respx_mock: respx.MockRouter,
+) -> None:
+    route: Final = respx_mock.post(_VERCEL_DECISIONS_URL).respond(
+        json=_vercel_response("openai/gpt-6-luna-decisions", {})
+    )
+    decide: Final = getattr(litellm, f"a{api}")
+
+    await decide(model=_VERCEL_LUNA, **request_kwargs)
+    await decide(model=_VERCEL_LUNA, **request_kwargs, model_info=model_info)
+
+    without_policy, with_policy = (json.loads(call.request.content) for call in route.calls)
+    assert with_policy == {**without_policy, "providerOptions": {"gateway": gateway_options}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("vercel_gateway_key")
+async def test_vercel_ai_gateway_decisions_send_the_deployment_data_policy_instead_of_caller_provider_options(
+    respx_mock: respx.MockRouter,
+) -> None:
+    route: Final = respx_mock.post(_VERCEL_DECISIONS_URL).respond(
+        json=_vercel_response("openai/gpt-6-luna-decisions", {})
+    )
+
+    await litellm.adecisions(
+        model=_VERCEL_LUNA,
+        input="The package arrived broken.",
+        questions=_PREDICATE_QUESTIONS,
+        model_info={"zero_data_retention": True},
+        providerOptions={
+            "gateway": {
+                "zeroDataRetention": False,
+                "models": ["openai/gpt-6"],
+                "byok": {"openai": [{"apiKey": "caller-openai-key"}]},
+            }
+        },
+    )
+
+    assert json.loads(route.calls.last.request.content)["providerOptions"] == {
+        "gateway": {"zeroDataRetention": True}
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("vercel_gateway_key")
+@pytest.mark.parametrize(
+    "model_info",
+    ({}, {"zero_data_retention": False, "disallow_prompt_training": False}, {"id": "plain-deployment"}),
+    ids=("empty", "flags_off", "unrelated_keys"),
+)
+async def test_vercel_ai_gateway_decisions_send_no_provider_options_without_a_deployment_data_policy(
+    model_info: Mapping[str, object], respx_mock: respx.MockRouter
+) -> None:
+    route: Final = respx_mock.post(_VERCEL_DECISIONS_URL).respond(
+        json=_vercel_response("openai/gpt-6-luna-decisions", {})
+    )
+
+    await litellm.adecisions(
+        model=_VERCEL_LUNA, input="The package arrived broken.", questions=_PREDICATE_QUESTIONS, model_info=model_info
+    )
+
+    assert "providerOptions" not in json.loads(route.calls.last.request.content)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("api", "request_kwargs"), _PREDICATE_REQUESTS, ids=_PREDICATE_REQUEST_IDS)
+async def test_other_decisions_providers_ignore_a_deployment_data_policy(
+    api: str, request_kwargs: Mapping[str, object], respx_mock: respx.MockRouter
+) -> None:
+    route: Final = respx_mock.post("https://api.openai.com/v1/decisions").respond(json=_OPENAI_PREDICATE_RESPONSE)
+    decide: Final = getattr(litellm, f"a{api}")
+    common: Final[Mapping[str, object]] = {"model": "openai/gpt-6-luna", "api_key": "deployment-key", **request_kwargs}
+
+    await decide(**common)
+    await decide(**common, model_info={"zero_data_retention": True, "disallow_prompt_training": True})
+
+    without_policy, with_policy = (call.request.content for call in route.calls)
+    assert with_policy == without_policy
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("vercel_gateway_key")
+async def test_a_router_vercel_deployment_keeps_its_data_policy_whatever_model_info_the_caller_sends(
+    respx_mock: respx.MockRouter,
+) -> None:
+    route: Final = respx_mock.post(_VERCEL_DECISIONS_URL).respond(
+        json=_vercel_response("openai/gpt-6-luna-decisions", {})
+    )
+    router: Final = litellm.Router(
+        model_list=[
+            {
+                "model_name": "zdr",
+                "litellm_params": {"model": _VERCEL_LUNA},
+                "model_info": {"id": "zdr-deployment", "zero_data_retention": True},
+            },
+            {"model_name": "plain", "litellm_params": {"model": _VERCEL_LUNA}, "model_info": {"id": "plain"}},
+        ]
+    )
+
+    await router.adecisions(
+        model="zdr", input="review", questions=_PREDICATE_QUESTIONS, model_info={"zero_data_retention": False}
+    )
+    await router.adecisions(
+        model="plain", input="review", questions=_PREDICATE_QUESTIONS, model_info={"zero_data_retention": True}
+    )
+
+    zdr_body, plain_body = (json.loads(call.request.content) for call in route.calls)
+    assert zdr_body["providerOptions"] == {"gateway": {"zeroDataRetention": True}}
+    assert "providerOptions" not in plain_body
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("model", ("typesafe-ai/jev", "typesafe-ai/jev-1.14.0"))
 async def test_vercel_ai_gateway_jev_sends_box_questions(

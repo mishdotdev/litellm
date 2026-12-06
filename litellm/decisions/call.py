@@ -55,6 +55,7 @@ from litellm.types.decisions import (
     DecisionsAssets,
     DecisionsAudio,
     DecisionsBase64Image,
+    DecisionsDataPolicy,
     DecisionsImage,
     DecisionsIRAnswer,
     DecisionsIRBoxQuestion,
@@ -391,6 +392,8 @@ class _DeploymentCapabilities(BaseModel):
     supports_box_questions: _DeploymentFlag = None
     supports_audio_input: _DeploymentFlag = None
     supports_video_input: _DeploymentFlag = None
+    zero_data_retention: _DeploymentFlag = None
+    disallow_prompt_training: _DeploymentFlag = None
 
     def decisions_media_flag(self, flag: bool | None, model: str, custom_llm_provider: str) -> bool | None:
         if flag is None:
@@ -1052,6 +1055,14 @@ def _checked_image_sizes(call: DecisionsCall) -> DecisionsCall:
     )
 
 
+def _deployment_data_policy(kwargs: Mapping[str, object]) -> DecisionsDataPolicy:
+    deployment: Final = _DeploymentCapabilities.model_validate(kwargs.get("model_info") or {})
+    return DecisionsDataPolicy(
+        zero_data_retention=deployment.zero_data_retention is True,
+        disallow_prompt_training=deployment.disallow_prompt_training is True,
+    )
+
+
 def _request_body(call: DecisionsCall) -> Mapping[str, object]:
     body: Final = call.provider_config.transform_decisions_request(
         model=call.model, request=call.ir_request, custom_llm_provider=call.custom_llm_provider
@@ -1062,7 +1073,7 @@ def _request_body(call: DecisionsCall) -> Mapping[str, object]:
             model=call.requested_model,
             llm_provider=call.custom_llm_provider,
         )
-    return body
+    return call.provider_config.with_data_policy(body, _deployment_data_policy(call.litellm_params))
 
 
 def _logged_request_body(call: DecisionsCall) -> Mapping[str, object]:

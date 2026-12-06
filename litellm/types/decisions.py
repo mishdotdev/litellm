@@ -595,6 +595,12 @@ _NO_ASSETS: Final[Mapping[str, DecisionsAsset]] = MappingProxyType({})
 
 
 @dataclass(frozen=True, slots=True)
+class DecisionsDataPolicy:
+    zero_data_retention: bool = False
+    disallow_prompt_training: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class DecisionsIRState:
     state: DecisionsJSON
     images: tuple[DecisionsImage, ...] = ()

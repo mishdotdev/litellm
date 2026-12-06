@@ -25,6 +25,7 @@ from litellm.types.decisions import (
     DecisionAnswer,
     DecisionQuestion,
     DecisionsBase64Image,
+    DecisionsDataPolicy,
     DecisionsImage,
     DecisionsIRAnswer,
     DecisionsIRBoxAnswer,
@@ -809,6 +810,9 @@ class BaseDecisionsConfig(ABC):
         custom_llm_provider: str,
     ) -> Mapping[str, object] | UnsupportedDecisionsRequest:
         return ir_to_systemone_request(self.request_model(model), request)
+
+    def with_data_policy(self, body: Mapping[str, object], policy: DecisionsDataPolicy) -> Mapping[str, object]:
+        return body
 
     def unwrap_response(self, payload: object) -> object:
         return payload

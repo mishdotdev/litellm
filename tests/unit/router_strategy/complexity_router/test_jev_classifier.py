@@ -984,6 +984,55 @@ async def test_deployed_decision_classifier_uses_registered_connection(
         assert outcome.classifier_cost == pytest.approx(0.31)
 
 
+@pytest.mark.asyncio
+async def test_deployed_decision_classifier_on_vercel_sends_the_deployment_zero_data_retention_policy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(litellm, "disable_aiohttp_transport", True)
+    router: Final = litellm.Router(
+        model_list=[
+            {
+                "model_name": "decision-deployment",
+                "litellm_params": {"model": "vercel_ai_gateway/typesafe-ai/jev", "api_key": "gateway-key"},
+                "model_info": {"id": "zdr-classifier", "zero_data_retention": True},
+            }
+        ],
+        num_retries=0,
+    )
+    classifier: Final = ComplexityRouter(
+        "deployed-classifier",
+        router,
+        {
+            "classifier_type": "oss_classifier",
+            "opensource_classifier_config": {"deployment_name": "decision-deployment"},
+            "tiers": {"SIMPLE": "cheap", "MEDIUM": "mid", "COMPLEX": "strong", "REASONING": "top"},
+        },
+        derive_savings_baseline=False,
+    )
+    with respx.mock(assert_all_called=True) as requests:
+        route: Final = requests.post("https://ai-gateway.vercel.sh/v1/decisions").respond(
+            json={
+                "model": "typesafe-ai/jev",
+                "answers": [
+                    {
+                        "type": "choice",
+                        "name": "tier",
+                        "choice": "SIMPLE",
+                        "probabilities": [{"value": "SIMPLE", "probability": 0.9}],
+                        "confidence": 0.9,
+                    }
+                ],
+                "usage": {"input_tokens": 31, "output_tokens": 0, "total_tokens": 31},
+            }
+        )
+        outcome: Final = await classifier.aclassify("What is two plus two?")
+
+    assert json.loads(route.calls.last.request.content)["providerOptions"] == {
+        "gateway": {"zeroDataRetention": True}
+    }
+    assert outcome.cause == "jev_classifier"
+
+
 @pytest.mark.parametrize("deployment_name", ["", "   "])
 def test_deployed_decision_classifier_rejects_blank_deployment_name(deployment_name: str) -> None:
     with pytest.raises(ValueError, match="deployment_name"):
